@@ -2,64 +2,44 @@ name: Build-Rules
 on:
   schedule:
     - cron: '0 2 * * *'
-
   workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+    paths: ['agh_rules/**', 'tests/**', 'sources.yaml', 'pyproject.toml', 'uv.lock', '.github/workflows/Build-Rules.yml']
 permissions:
   contents: write
-  discussions: write
 jobs:
-  Upstream-DNS-servers-offload-rules:
-    runs-on: ubuntu-22.04
-    steps: 
-      - name: 将存储库签出到运行器
-        uses: actions/checkout@v4
-
-      - name: 安装依赖项
-        run: |
-          pip install -r .github/scripts/requirements.txt
-
-
-      - name: 获取上游DNS服务器分流规则
-        id: upstream_dns_servers
-        run: |
-          mkdir -p workdir
-          cd workdir
-          python $GITHUB_WORKSPACE/.github/scripts/Upstream-DNS-servers-offload-rules.py
-      
-      - name: 上传上游DNS服务器分流规则
-        if: success() || failure()
-        uses: actions/upload-artifact@v4
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency: rules-${{ github.ref }}
+    steps:
+      - uses: actions/checkout@v4
         with:
-            name: Upstream-DNS-servers-offload-rules
-            path: "workdir/AdGuardHome-dnslist(by cmzj).yaml"
-
-  push: 
-      needs: Upstream-DNS-servers-offload-rules
-      runs-on: ubuntu-22.04
-      steps:
-          - name: 将存储库签出到运行器
-            uses: actions/checkout@v4
-            with:
-                path: push
-
-          - name: 下载上游DNS服务器分流规则
-            uses: actions/download-artifact@v4
-            with:
-                name: Upstream-DNS-servers-offload-rules
-
-          - name: 复制
-            run: |
-                rm -rf "./push/AdGuardHome-dnslist(by cmzj).yaml"
-                cp -f "AdGuardHome-dnslist(by cmzj).yaml" "./push/AdGuardHome-dnslist(by cmzj).yaml"
-
-          - name: 推送
-            id: push
-            run: |
-                cd push
-                git config user.name "github-actions[bot]"
-                git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-                git add .
-                git commit -m "规则更新于$(TZ='Asia/Shanghai' date +%Y/%m/%d/%H:%M)" && git push &&  echo "upload=true" >> "$GITHUB_OUTPUT" ||echo "upload=false" >> "$GITHUB_OUTPUT"
-                cat $GITHUB_OUTPUT
-
-        
+          persist-credentials: ${{ github.event_name != 'pull_request' }}
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
+          version: '0.13.10'
+      - run: uv sync --locked
+      - run: uv run --locked ruff check && uv run --locked ruff format --check
+      - run: uv run --locked python -m pytest -q
+      - name: Build and verify fallback routes
+        run: uv run --locked python -m agh_rules --verify-fallback
+      - uses: actions/upload-artifact@v4
+        with:
+          if-no-files-found: error
+          name: Upstream-DNS-servers-offload-rules
+          path: |
+            AdGuardHome-dnslist(by cmzj).yaml
+            workdir/report.json
+      - name: Publish changed rules on main
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: |
+          git add -- 'AdGuardHome-dnslist(by cmzj).yaml'
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "规则更新于$(TZ=Asia/Shanghai date +%Y/%m/%d/%H:%M)"
+          git push

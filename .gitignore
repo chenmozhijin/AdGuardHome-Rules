@@ -128,3 +128,5 @@ data.json
 .vscode/
 config-tset.json
 config-test.json
+/workdir/
+.ruff_cache/
